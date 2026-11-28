@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const java = fs.readFileSync('app/src/main/java/com/alftech/asplayer/universal/MainActivity.java','utf8');
 const gradle = fs.readFileSync('app/build.gradle','utf8');
-assert.match(gradle, /versionCode\s+6014/);
+assert.match(gradle, /versionCode\s+6015/);
 assert.match(gradle, /versionName\s+'6\.0\.12'/);
 assert.match(gradle, /applicationId 'com\.alftech\.asplayer\.universal\.vlc\.final\.v592'/);
 assert.match(java, /getAppVersion\(\)\s*\{\s*return "6\.0\.12";/);
