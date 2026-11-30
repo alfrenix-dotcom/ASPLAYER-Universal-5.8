@@ -84,8 +84,8 @@ public final class MainActivity extends Activity {
     private void mediaPlay(){if(smartVod!=null)smartVod.player.play();else player.play();}
     private void mediaFocus(){if(smartVod!=null)smartVod.view.requestFocus();else video.requestFocus();}
     private void releaseSmartVod(){if(smartVod!=null){SmartVodEngine old=smartVod;smartVod=null;root.removeView(old.view);old.release();}}
-    private LinearLayout controls, transportRow, extrasRow;
-    private Button playPause, repairVideoButton, liveAspectButton, liveCloseButton, audioButton, subtitlesButton, aspectButton;
+    private LinearLayout controls, transportRow, extrasRow, liveRepairRow;
+    private Button playPause, repairVideoButton, compactRepairButton, liveAspectButton, liveCloseButton, audioButton, subtitlesButton, aspectButton;
     private Button previousEpisodeButton, nextEpisodeButton;
     private TextView seriesNowPlaying;
     private String seriesCurrentLabel="", seriesPreviousLabel="", seriesNextLabel="";
@@ -816,9 +816,17 @@ public final class MainActivity extends Activity {
         addControl(extras,audioButton,1.3f,false);
         addControl(extras,subtitlesButton,1.5f,false);
         addControl(extras,aspectButton,1.5f,false);
+        compactRepairButton=button("↻",this::manualRepairVideo);
+        compactRepairButton.setTextSize(isTvDevice()?24:22);
+        compactRepairButton.setPadding(0,0,0,0);
+        compactRepairButton.setContentDescription(localized("Recuperar imagen","Recover video"));
+        if(android.os.Build.VERSION.SDK_INT>=26)compactRepairButton.setTooltipText(localized("Recuperar imagen","Recover video"));
+        LinearLayout.LayoutParams compactRepairParams=new LinearLayout.LayoutParams(dp(isTvDevice()?56:48),dp(isTvDevice()?54:48));
+        compactRepairParams.setMargins(dp(3),dp(3),dp(3),dp(3));
+        extras.addView(compactRepairButton,compactRepairParams);
         addControl(extras,button("✕",()->closePlayer(true)),.7f,false);
         controls.addView(extras);addNavigationRow(extras);
-        LinearLayout repair=row();
+        LinearLayout repair=liveRepairRow=row();
         repairVideoButton=button(localized("Recuperar imagen","Recover video"),this::manualRepairVideo);
         addControl(repair,repairVideoButton,1,false);
         liveAspectButton=button("Fill screen",this::toggleAspect);
@@ -828,6 +836,7 @@ public final class MainActivity extends Activity {
         addControl(repair,liveCloseButton,1,false);
         liveCloseButton.setVisibility(View.GONE);
         controls.addView(repair);addNavigationRow(repair);
+        repair.setVisibility(View.GONE);
 
         FrameLayout.LayoutParams floating=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
         floating.setMargins(dp(8),0,dp(8),dp(10));
@@ -838,6 +847,7 @@ public final class MainActivity extends Activity {
     private void configurePlaybackControls() {
         transportRow.setVisibility(isLive?View.GONE:View.VISIBLE);
         extrasRow.setVisibility(isLive?View.GONE:View.VISIBLE);
+        liveRepairRow.setVisibility(isLive?View.VISIBLE:View.GONE);
         liveAspectButton.setVisibility(isLive?View.VISIBLE:View.GONE);
         liveCloseButton.setVisibility(isLive?View.VISIBLE:View.GONE);
         if(isLive)seekRow.setVisibility(View.GONE);
@@ -874,6 +884,10 @@ public final class MainActivity extends Activity {
         if(aspectButton!=null)aspectButton.setText("contain".equals(pictureMode)?localized("Ampliar","Fill screen"):localized("Ajustar","Fit screen"));
         if(liveAspectButton!=null)liveAspectButton.setText("contain".equals(pictureMode)?localized("Ampliar pantalla","Fill screen"):localized("Ajustar pantalla","Fit screen"));
         if(repairVideoButton!=null)repairVideoButton.setText(localized("Recuperar imagen","Recover video"));
+        if(compactRepairButton!=null){
+            compactRepairButton.setContentDescription(localized("Recuperar imagen","Recover video"));
+            if(android.os.Build.VERSION.SDK_INT>=26)compactRepairButton.setTooltipText(localized("Recuperar imagen","Recover video"));
+        }
         if(liveCloseButton!=null)liveCloseButton.setText(localized("Cerrar reproducción","Close playback"));
         refreshSeriesControls();
     }
@@ -1309,7 +1323,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void requestExit() {
             runOnUiThread(MainActivity.this::showExitConfirmation);
         }
-        @JavascriptInterface public String getAppVersion() { return "6.0.12"; }
+        @JavascriptInterface public String getAppVersion() { return "6.0.13"; }
         @JavascriptInterface public void setNoticeSettings(boolean enabled,String language){
             runOnUiThread(()->{
                 AnnouncementJobService.configure(MainActivity.this,enabled,language);
