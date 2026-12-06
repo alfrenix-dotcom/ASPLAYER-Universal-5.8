@@ -206,7 +206,7 @@ public final class MainActivity extends Activity {
     private boolean startupVideoLogged;
     private final Runnable deferredWarmup = () -> {
         if (activityDestroyed || !foreground || !localUiReady || keyboardOpen
-                || playerVisible || player != null || engineStarting || lowMemoryPressure || isFinishing()) return;
+                || this.playerVisible || player != null || engineStarting || lowMemoryPressure || isFinishing()) return;
         android.app.ActivityManager manager =
                 (android.app.ActivityManager)getSystemService(ACTIVITY_SERVICE);
         if (manager == null || manager.isLowRamDevice()) return;
@@ -1702,7 +1702,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onStop() {
         resumeOpening=playerVisible&&(!playbackStarted||!videoOutputSeen)&&!playbackFailed;
-        if(playerVisible&&player!=null){sendPosition(false);mediaPause();}
+        if(playerVisible&&player!=null&&queuedMediaUrl==null&&!playbackFailed){sendPosition(false);mediaPause();}
         cancelPlaybackDeadline();
         cancelVideoWatchdog();
         handler.removeCallbacks(showRebuffer);
