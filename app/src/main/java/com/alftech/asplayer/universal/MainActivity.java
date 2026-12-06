@@ -148,8 +148,7 @@ public final class MainActivity extends Activity {
     private volatile boolean browsingRemoteMode;
     private void setVideoNavigationEnabled(boolean enabled){
         if(video==null)return;
-        // A pre-attached VLC surface may be VISIBLE underneath the WebView.
-        // It must not take Android focus (including any SurfaceView children).
+        // Video must not take Android focus while browsing (including SurfaceView children).
         video.setDescendantFocusability(enabled?ViewGroup.FOCUS_BEFORE_DESCENDANTS:ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         video.setFocusableInTouchMode(enabled);
         video.setFocusable(enabled);
@@ -199,6 +198,122 @@ public final class MainActivity extends Activity {
     };
     private LibVLC vlc;
     private MediaPlayer player;
+
+    // Main-thread ownership of the player; only LibVLC construction runs off-thread.
+    private boolean localUiReady, engineStarting, activityDestroyed;
+    private String queuedMediaUrl;
+    private long queuedResumeMs, firstSelectionAt;
+    private boolean startupVideoLogged;
+    private final Runnable deferredWarmup = () -> {
+        if (activityDestroyed || !foreground || !localUiReady || keyboardOpen
+                || playerVisible || player != null || engineStarting || lowMemoryPressure || isFinishing()) return;
+        android.app.ActivityManager manager =
+                (android.app.ActivityManager)getSystemService(ACTIVITY_SERVICE);
+        if (manager == null || manager.isLowRamDevice()) return;
+        android.app.ActivityManager.MemoryInfo info = new android.app.ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(info);
+        if (!info.lowMemory) beginPlayerWarmup(false);
+    };
+
+    private void scheduleDeferredWarmup() {
+        handler.removeCallbacks(deferredWarmup);
+        if (!activityDestroyed && foreground && localUiReady && !keyboardOpen
+                && !playerVisible && player == null && !engineStarting && !lowMemoryPressure)
+            handler.postDelayed(deferredWarmup, 1200);
+    }
+
+    private void beginPlayerWarmup(boolean requested) {
+        if (activityDestroyed || engineStarting || player != null || isFinishing()) return;
+        engineStarting = true;
+        final android.content.Context appContext = getApplicationContext();
+        new Thread(() -> {
+            try { android.os.Process.setThreadPriority(requested
+                    ? android.os.Process.THREAD_PRIORITY_DEFAULT
+                    : android.os.Process.THREAD_PRIORITY_BACKGROUND); }
+            catch (RuntimeException ignored) { }
+            long started = android.os.SystemClock.elapsedRealtime();
+            android.util.Log.i("ASPLAYER-Startup", "vlc-library-init-start");
+            LibVLC result = null;
+            try {
+                ArrayList<String> options = new ArrayList<>();
+                options.add("--drop-late-frames");
+                options.add("--skip-frames");
+                result = new LibVLC(appContext, options);
+            } catch (RuntimeException | LinkageError failure) {
+                android.util.Log.w("ASPLAYER-Startup", "vlc-library-init-error " + failure.getClass().getSimpleName());
+            }
+            final LibVLC prepared = result;
+            handler.post(() -> finishPlayerWarmup(prepared, started));
+        }, "ASPLAYER-player-warmup").start();
+    }
+
+    private void finishPlayerWarmup(LibVLC prepared, long started) {
+        engineStarting = false;
+        if (activityDestroyed || isFinishing()) {
+            if (prepared != null) prepared.release();
+            return;
+        }
+        if (prepared != null) {
+            MediaPlayer ready = null;
+            try {
+                ready = new MediaPlayer(prepared);
+                installPlayerEvents(ready);
+                vlc = prepared;
+                player = ready;
+            } catch (RuntimeException | LinkageError failure) {
+                if (ready != null) ready.release();
+                prepared.release();
+                android.util.Log.w("ASPLAYER-Startup", "vlc-player-init-error " + failure.getClass().getSimpleName());
+            }
+        }
+        if (player != null)
+            android.util.Log.i("ASPLAYER-Startup", "native-player-ready ms=" + (android.os.SystemClock.elapsedRealtime() - started));
+        if (queuedMediaUrl != null) {
+            if (player == null) {
+                queuedMediaUrl = null;
+                retryPosition = queuedResumeMs;
+                resumeOpening = false;
+                playbackFailed = true;
+                updateFeedbackText();
+                if (remotePlayer() && foreground) focusRemote(feedbackRetry);
+                sendEvent("error");
+            } else {
+                drainPendingPlayback();
+            }
+        }
+    }
+
+    private void drainPendingPlayback() {
+        if (!foreground || activityDestroyed || isFinishing() || player == null || queuedMediaUrl == null) return;
+        String url = queuedMediaUrl;
+        long resume = queuedResumeMs;
+        queuedMediaUrl = null;
+        resumeOpening = false;
+        startMediaInternal(url, resume);
+    }
+
+    private void logPreviousExit() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        final android.content.Context appContext = getApplicationContext();
+        new Thread(() -> {
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                android.app.ActivityManager manager =
+                        (android.app.ActivityManager)appContext.getSystemService(ACTIVITY_SERVICE);
+                if (manager == null) return;
+                for (android.app.ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(null, 0, 3))
+                    android.util.Log.i("ASPLAYER-Startup", "previous-exit reason=" + exit.getReason()
+                            + " status=" + exit.getStatus() + " pssKb=" + exit.getPss()
+                            + " rssKb=" + exit.getRss() + " timestamp=" + exit.getTimestamp());
+            } catch (RuntimeException ignored) { }
+        }, "ASPLAYER-exit-info").start();
+    }
+
+    private void startupStage(String stage) {
+        if (firstSelectionAt != 0)
+            android.util.Log.i("ASPLAYER-Startup", stage + " elapsedMs="
+                    + (android.os.SystemClock.elapsedRealtime() - firstSelectionAt));
+    }
     private boolean attached;
     private boolean playerVisible;
     private boolean isLive;
@@ -258,14 +373,14 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageFinished(WebView v,String url) {
                 super.onPageFinished(v,url);
-                if("file:///android_asset/index.html".equals(url)){publishWebInsets();publishUpdateState();publishPerformanceTier();if(isTvDevice()||browsingRemoteMode)restoreBrowsingFocus(true);}
+                if("file:///android_asset/index.html".equals(url)){localUiReady=true;publishWebInsets();publishUpdateState();publishPerformanceTier();if(isTvDevice()||browsingRemoteMode)restoreBrowsingFocus(true);scheduleDeferredWarmup();}
             }
         });
         web.addJavascriptInterface(new Bridge(), "ASPLAYER");
         root.addView(web,new FrameLayout.LayoutParams(-1,-1));
         video = new VLCVideoLayout(this);
-        // Build the first surface behind the opaque browsing WebView, without a provider connection.
-        video.setVisibility(View.VISIBLE);
+        // Do not allocate or attach an idle video surface before playback.
+        video.setVisibility(View.GONE);
         root.addView(video,0,new FrameLayout.LayoutParams(-1,-1));
         video.setOnClickListener(v -> showControls());
         setVideoNavigationEnabled(false);
@@ -296,8 +411,10 @@ public final class MainActivity extends Activity {
             safeTop=nativeBounds?0:top;
             safeBottom=nativeBounds||keyboardOpen?0:bottom;
             publishWebInsets();
-            if(wasKeyboardOpen&&!keyboardOpen&&!playerVisible)
+            if(wasKeyboardOpen&&!keyboardOpen&&!playerVisible){
                 evaluate("window.ASPLAYER_TEXT_KEYBOARD_CLOSED&&window.ASPLAYER_TEXT_KEYBOARD_CLOSED();");
+                scheduleDeferredWarmup();
+            }
             return insets;
         });
         setContentView(root);
@@ -309,20 +426,11 @@ public final class MainActivity extends Activity {
                 this::handleAppBack);
         }
         web.loadUrl("file:///android_asset/index.html");
-        // Use a maintained stable LibVLC dependency, without shipping codecs separately.
-        ArrayList<String> vlcOptions=new ArrayList<>();
-        // Prefer smooth A/V synchronization to showing late pictures.
-        vlcOptions.add("--drop-late-frames");
-        vlcOptions.add("--skip-frames");
-        vlc = new LibVLC(this,vlcOptions);
-        player = new MediaPlayer(vlc);
-        video.post(()->{if(firstPlayback&&!playerVisible&&player!=null&&!attached){
-            try{player.attachViews(video,null,true,false);attached=true;}catch(RuntimeException ignored){}
-        }});
-        // Warm Android's codec discovery while the user is browsing or signing in.
-        // No hidden stream, provider request, decode session or extra connection.
-        requests.execute(()->{try{new android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS).getCodecInfos();}catch(RuntimeException ignored){}});
-        player.setEventListener(e -> {
+        logPreviousExit();
+    }
+
+    private void installPlayerEvents(MediaPlayer prepared) {
+        prepared.setEventListener(e -> {
             final long eventAttempt=playbackAttempt;
             handler.post(() -> {
             if(!playerVisible || eventAttempt!=playbackAttempt || smartVod!=null) return;
@@ -459,6 +567,8 @@ public final class MainActivity extends Activity {
         if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
                 && level<=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL){
             lowMemoryPressure=true;
+            handler.removeCallbacks(deferredWarmup);
+            android.util.Log.i("ASPLAYER-Startup", "memory-pressure level="+level);
             publishPerformanceTier();
         }
     }
@@ -582,6 +692,7 @@ public final class MainActivity extends Activity {
     private void reportVideoReady(){
         if(reportedReady)return;
         reportedReady=true;
+        if(!startupVideoLogged){startupVideoLogged=true;startupStage("video-output-ready");}
         if(isLive)try{
             JSONObject e=new JSONObject();e.put("type","videoReady");
             e.put("transport",activeMediaUrl.toLowerCase(Locale.ROOT).endsWith(".m3u8")?"m3u8":"ts");
@@ -944,7 +1055,7 @@ public final class MainActivity extends Activity {
         boolean ok=key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER
             ||key==KeyEvent.KEYCODE_NUMPAD_ENTER;
         if(!playerVisible){
-            // Route real remote keys to the browsing WebView, not the warm video surface.
+            // Route real remote keys to the browsing WebView.
             // Keep native WebView keyboard/IME and select handling intact.
             if(arrow||key==KeyEvent.KEYCODE_DPAD_CENTER)browsingRemoteMode=true;
             if(arrow||(ok&&(isTvDevice()||browsingRemoteMode)))restoreBrowsingFocus(false);
@@ -1047,10 +1158,28 @@ public final class MainActivity extends Activity {
         if(!url.contains("/series/")) {seriesCurrentLabel="";seriesPreviousLabel="";seriesNextLabel="";}
         this.usingSoftwareFallback=false;
         this.triedSmartVod=false;
+        handler.removeCallbacks(deferredWarmup);
+        firstSelectionAt=android.os.SystemClock.elapsedRealtime();
+        startupVideoLogged=false;
+        startupStage(player==null?"selection-engine-pending":"selection-engine-ready");
         startMediaInternal(url,resumeMs);
     }
     private void startMediaInternal(String url,long resumeMs) {
-        if(player==null)return;
+        if(activityDestroyed||isFinishing())return;
+        if(player==null){
+            queuedMediaUrl=url;
+            queuedResumeMs=resumeMs;
+            isLive=url.contains("/live/");
+            playerVisible=true;
+            playbackStarted=false;
+            playbackFailed=false;
+            rebufferWaiting=false;
+            controls.setVisibility(View.GONE);
+            playbackFeedback.bringToFront();
+            showLoadingFeedback();
+            beginPlayerWarmup(true);
+            return;
+        }
         isLive=url.contains("/live/");
         configurePlaybackControls();
         try {
@@ -1058,7 +1187,7 @@ public final class MainActivity extends Activity {
             cancelVideoWatchdog();
             videoOutputSeen=false;
             activeMediaUrl=url;
-            if(playerVisible)player.stop();
+            if(playerVisible&&!firstPlayback)player.stop();
             if(attached && (!firstPlayback && (!playerVisible || !isLive || usingSoftwareFallback))) {
                 player.detachViews();
                 attached=false;
@@ -1068,9 +1197,11 @@ public final class MainActivity extends Activity {
             setVideoNavigationEnabled(true);video.bringToFront();controls.bringToFront();playbackFeedback.bringToFront();
             video.requestLayout();
             if(!attached){
+                startupStage("surface-attach-start");
                 player.attachViews(video,null,true,false);
                 attached=true;
             }
+            startupStage("surface-attached");
             Media media=new Media(vlc,Uri.parse(url));
             media.setHWDecoderEnabled(!useSoftwareDecoder(),false);
             if(!isLive&&"sharp".equals(enhancement)) {
@@ -1116,9 +1247,11 @@ public final class MainActivity extends Activity {
                 handler.postDelayed(timelineTicker,350);
             }
             if(web!=null)web.setVisibility(isLive?View.INVISIBLE:View.VISIBLE);
+            startupStage("stream-open");
             mediaPlay();
             if(!remotePlayer())showControls();
         } catch(Exception error) {
+            android.util.Log.w("ASPLAYER-Startup", "playback-start-error " + error.getClass().getSimpleName());
             playerVisible=true;
             video.setVisibility(View.VISIBLE);
             handlePlaybackFailure();
@@ -1167,6 +1300,9 @@ public final class MainActivity extends Activity {
     }
     private void evaluate(String js) { runOnUiThread(()->{if(web!=null)web.evaluateJavascript(js,null);}); }
     private void closePlayer(boolean notifyWeb) {
+        queuedMediaUrl=null;
+        firstSelectionAt=0;
+        resumeOpening=false;
         if(!playerVisible)return;
         sendPosition(false);
         playerVisible=false;
@@ -1323,7 +1459,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void requestExit() {
             runOnUiThread(MainActivity.this::showExitConfirmation);
         }
-        @JavascriptInterface public String getAppVersion() { return "6.0.13"; }
+        @JavascriptInterface public String getAppVersion() { return "6.0.14"; }
         @JavascriptInterface public void setNoticeSettings(boolean enabled,String language){
             runOnUiThread(()->{
                 AnnouncementJobService.configure(MainActivity.this,enabled,language);
@@ -1595,15 +1731,17 @@ public final class MainActivity extends Activity {
         publishPerformanceTier();
         if(isTvDevice()||browsingRemoteMode)restoreBrowsingFocus(true);
         AnnouncementJobService.setForeground(true);
-        if(resumeOpening&&playerVisible&&!playbackFailed&&player!=null){
+        if(resumeOpening&&queuedMediaUrl==null&&playerVisible&&!playbackFailed&&player!=null){
             resumeOpening=false;mediaPlay();
             if(playbackStarted&&!videoOutputSeen)scheduleVideoWatchdog(LivePlaybackPolicy.videoOutputTimeout(isLive,profile));
             else if(!playbackStarted)schedulePlaybackDeadline(LivePlaybackPolicy.startupTimeout(isLive,profile,triedLiveFallback||!allowLiveFallback,activeMediaUrl));
         }
+        drainPendingPlayback();
+        scheduleDeferredWarmup();
         if(AnnouncementJobService.enabled(this))maybeRequestNoticePermission(false);
         handler.postDelayed(()->{if(foreground&&!isFinishing())checkPlayUpdate(false);},1500);
     }
-    @Override protected void onPause(){foreground=false;AnnouncementJobService.setForeground(false);super.onPause();}
+    @Override protected void onPause(){foreground=false;handler.removeCallbacks(deferredWarmup);AnnouncementJobService.setForeground(false);super.onPause();}
     private void maybeRequestNoticePermission(boolean manual){
         if(isFinishing()||!foreground)return;
         if(AnnouncementJobService.hasPermission(this)){
@@ -1623,6 +1761,9 @@ public final class MainActivity extends Activity {
         if(requestCode==PlayUpdateNotice.PERMISSION_REQUEST&&updateNotice!=null)updateNotice.notifyAvailable("es".equals(uiLanguage),false);
     }
     @Override protected void onDestroy() {
+        activityDestroyed=true;
+        handler.removeCallbacks(deferredWarmup);
+        queuedMediaUrl=null;
         if(exitDialog!=null){exitDialog.dismiss();exitDialog=null;}
         closePlayer(false);
         if(player!=null) {
