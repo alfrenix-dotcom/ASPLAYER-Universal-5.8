@@ -73,6 +73,8 @@ public final class MainActivity extends Activity {
     private String glassMode = "adaptive";
     private int glassTransparency = 50;
     private FrameLayout root;
+    private android.graphics.drawable.Drawable browsingBackground;
+    private boolean mobileFullscreen;
     private WebView web;
     private VLCVideoLayout video;
     private SmartVodEngine smartVod;
@@ -372,6 +374,7 @@ public final class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{0xFF201438,0xFF0C2948,0xFF060916}));
+        browsingBackground=root.getBackground();
         glassMode=getSharedPreferences("asplayer_appearance",MODE_PRIVATE).getString("glass","adaptive");
         glassTransparency=Math.max(0,Math.min(100,getSharedPreferences("asplayer_appearance",MODE_PRIVATE).getInt("transparency_v2",50)));
         applySystemBars(false);
@@ -422,8 +425,16 @@ public final class MainActivity extends Activity {
                 if(playerVisible&&!keyboardOpen)bottom=imeBottom;
             }
             boolean nativeBounds=isTvDevice()||playerVisible;
-            view.setPadding(left,nativeBounds?top:0,right,
-                    nativeBounds?Math.max(bottom,imeBottom):(keyboardOpen?imeBottom:0));
+            boolean fullVideo=playerVisible&&!isTvDevice();
+            if(fullVideo){
+                view.setPadding(0,0,0,0);
+                // Only the interactive overlay respects the cutout and transient bars.
+                updatePlaybackControlInsets(left,right,bottom);
+            }else{
+                view.setPadding(left,nativeBounds?top:0,right,
+                        nativeBounds?Math.max(bottom,imeBottom):(keyboardOpen?imeBottom:0));
+                updatePlaybackControlInsets(0,0,0);
+            }
             safeTop=nativeBounds?0:top;
             safeBottom=nativeBounds||keyboardOpen?0:bottom;
             publishWebInsets();
@@ -537,8 +548,37 @@ public final class MainActivity extends Activity {
                 +"document.documentElement.style.setProperty('--android-bottom','"+bottom+"px');"
                 +"document.documentElement.classList.toggle('android-keyboard',"+keyboardOpen+");");
     }
+    private void updatePlaybackControlInsets(int left,int right,int bottom){
+        if(controls==null)return;
+        FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)controls.getLayoutParams();
+        int l=dp(8)+left,r=dp(8)+right,b=dp(10)+bottom;
+        if(p.leftMargin!=l||p.rightMargin!=r||p.bottomMargin!=b){
+            p.setMargins(l,0,r,b);
+            controls.setLayoutParams(p);
+        }
+    }
     private void applySystemBars(boolean immersive){
         android.view.Window window=getWindow();
+        boolean full=immersive&&!isTvDevice();
+        if(root!=null&&mobileFullscreen!=full){
+            mobileFullscreen=full;
+            if(full){
+                root.setBackgroundColor(Color.BLACK);
+                root.setPadding(0,0,0,0);
+            }else{
+                root.setBackground(browsingBackground);
+                updatePlaybackControlInsets(0,0,0);
+            }
+            if(android.os.Build.VERSION.SDK_INT>=28){
+                WindowManager.LayoutParams attrs=window.getAttributes();
+                attrs.layoutInDisplayCutoutMode=full
+                        ?(android.os.Build.VERSION.SDK_INT>=30
+                            ?WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                            :WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES)
+                        :WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                window.setAttributes(attrs);
+            }
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS|WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
         window.setStatusBarColor(Color.TRANSPARENT);
@@ -1188,6 +1228,7 @@ public final class MainActivity extends Activity {
             queuedResumeMs=resumeMs;
             isLive=url.contains("/live/");
             playerVisible=true;
+            if(!isTvDevice()){applySystemBars(true);root.requestApplyInsets();if(web!=null)web.setVisibility(View.INVISIBLE);}
             playbackStarted=false;
             playbackFailed=false;
             rebufferWaiting=false;
@@ -1263,7 +1304,7 @@ public final class MainActivity extends Activity {
                 handler.postDelayed(progressTicker,5000);
                 handler.postDelayed(timelineTicker,350);
             }
-            if(web!=null)web.setVisibility(isLive?View.INVISIBLE:View.VISIBLE);
+            if(web!=null)web.setVisibility((isLive||!isTvDevice())?View.INVISIBLE:View.VISIBLE);
             startupStage("stream-open");
             mediaPlay();
             if(!remotePlayer())showControls();
