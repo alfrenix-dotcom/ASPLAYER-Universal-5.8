@@ -348,7 +348,7 @@ public final class MainActivity extends Activity {
     private boolean triedLiveFallback;
     private boolean allowLiveFallback=true;
     private String playingUrl="";
-    private String profile="adaptive", pictureMode="contain", audioLanguage="auto", subtitleLanguage="off";
+    private String profile="adaptive", pictureMode="cover", audioLanguage="auto", subtitleLanguage="off";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService requests = Executors.newFixedThreadPool(3);
     private final Runnable hideControls = () -> {
