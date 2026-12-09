@@ -674,8 +674,15 @@ vpnCheck.addEventListener('change',()=>{
   localStorage.setItem(vpnKey,String(vpnCheck.checked));
   if(vpnCheck.checked)warpButton.click();
 });
-function localize(){
-  version.textContent='ASPLAYER Universal 6.0.12 · LibVLC 3.7.7 · Alftech Solutions';
+function installedVersionLabel(){
+   let name='';
+   try{if(typeof bridge.getAppVersion==='function')name=String(bridge.getAppVersion()||'').trim();}catch(_){}
+   return 'ASPLAYER Universal'+(name?' '+name:'')+' · LibVLC / Media3 · Alftech Solutions';
+ }
+ function localize(){
+  version.textContent=installedVersionLabel();
+   const aboutVersion=document.getElementById('asplayer-about-version');
+   if(aboutVersion)aboutVersion.textContent=installedVersionLabel();
   heading.textContent=t('Imagen, rendimiento y conexión','Picture, performance and connection');
   sharpLabel.textContent=t('Mejora de nitidez (experimental)','Sharpness enhancement (experimental)');
   sharp.options[0].textContent=t('Normal (recomendado)','Normal (recommended)');
@@ -695,7 +702,7 @@ if(place)place.appendChild(panel);
 // Make the actual version visible on the existing About text as well.
 for(const el of document.querySelectorAll('#view-settings p')){
   if(el===version)continue;
-  if(/ASPLAYER Universal [56]\.\d/.test(el.textContent||''))el.textContent='ASPLAYER Universal 6.0.12 · LibVLC / Media3 · Alftech Solutions';
+  if(el.id==='asplayer-about-version')el.textContent=installedVersionLabel();
 }
 if(typeof languageUI==='function'){
  const prior=languageUI;languageUI=function(){prior.apply(this,arguments);localize();};

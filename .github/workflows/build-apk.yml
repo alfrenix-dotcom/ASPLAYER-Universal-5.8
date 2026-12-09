@@ -41,7 +41,8 @@ jobs:
           name=re.search(r"versionName\s+'([^']+)'",s)[1].split('-')[0]
           assert re.fullmatch(r'\d+\.\d+\.\d+',name)
           java=Path('app/src/main/java/com/alftech/asplayer/universal/MainActivity.java').read_text()
-          assert re.search(r'getAppVersion\(\)\s*\{\s*return "'+re.escape(name)+r'"',java)
+          assert 'getPackageManager().getPackageInfo(getPackageName(), 0).versionName' in java
+          assert 'getAppVersion()' in java
           js=Path('app/src/main/assets/features-5.9.3.js').read_text()
           assert js.count("document.addEventListener('keydown'")==1
           assert "stopImmediatePropagation" in js
