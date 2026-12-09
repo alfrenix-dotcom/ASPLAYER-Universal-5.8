@@ -77,6 +77,10 @@ public final class MainActivity extends Activity {
     private boolean mobileFullscreen;
     private WebView web;
     private VLCVideoLayout video;
+    private View vlcImageSurface,vlcSubtitleSurface;
+    private int subtitleInsetX,subtitleInsetY;
+    private android.view.ViewTreeObserver.OnPreDrawListener subtitleLayoutListener;
+    private final int[] subtitleViewportSize=new int[2];
     private SmartVodEngine smartVod;
     private boolean triedSmartVod,firstPlayback=true;
     private long mediaTime(){return smartVod!=null?smartVod.player.getCurrentPosition():player.getTime();}
@@ -401,6 +405,10 @@ public final class MainActivity extends Activity {
         // Do not allocate or attach an idle video surface before playback.
         video.setVisibility(View.GONE);
         root.addView(video,0,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+        // VLC's layout helper can resize both surfaces on each aspect/layout change.
+        // Reconcile subtitle bounds only when the visible geometry actually changes.
+        subtitleLayoutListener=()->{protectVlcSubtitles();return true;};
+        root.getViewTreeObserver().addOnPreDrawListener(subtitleLayoutListener);
         // Recompute only when the viewport dimensions change (rotation / multi-window).
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             if(playerVisible && !isTvDevice() && (r-l!=or-ol || b-t!=ob-ot))
@@ -435,10 +443,14 @@ public final class MainActivity extends Activity {
                 view.setPadding(0,0,0,0);
                 // Only the interactive overlay respects the cutout and transient bars.
                 updatePlaybackControlInsets(left,right,bottom);
+                subtitleInsetX=Math.max(left,right);
+                subtitleInsetY=Math.max(top,bottom);
+                if(smartVod!=null)smartVod.updateSubtitleInsets(subtitleInsetX,subtitleInsetY);
             }else{
                 view.setPadding(left,nativeBounds?top:0,right,
                         nativeBounds?Math.max(bottom,imeBottom):(keyboardOpen?imeBottom:0));
                 updatePlaybackControlInsets(0,0,0);
+                subtitleInsetX=0;subtitleInsetY=0;
             }
             safeTop=nativeBounds?0:top;
             safeBottom=nativeBounds||keyboardOpen?0:bottom;
@@ -1191,7 +1203,49 @@ public final class MainActivity extends Activity {
         }
         return 4000;
     }
-    // Extra optical-style zoom is opt-in; size only the video surface, not the controls.
+    private View findVlcSurface(View node,boolean subtitle){
+        if(node instanceof android.view.SurfaceView && node.getId()!=View.NO_ID){
+            try{
+                String name=node.getResources().getResourceEntryName(node.getId());
+                if(subtitle?("surface_subtitles".equals(name)||"subtitles_surface".equals(name)):
+                        ("surface_video".equals(name)||"video_surface".equals(name)))return node;
+            }catch(android.content.res.Resources.NotFoundException ignored){}
+        }
+        if(node instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)node;
+            for(int i=0;i<group.getChildCount();i++){
+                View result=findVlcSurface(group.getChildAt(i),subtitle);
+                if(result!=null)return result;
+            }
+        }
+        return null;
+    }
+    private void protectVlcSubtitles(){
+        if(!playerVisible||!attached||isTvDevice()||smartVod!=null||video==null||root==null)return;
+        if(vlcImageSurface==null||vlcImageSurface.getParent()==null)vlcImageSurface=findVlcSurface(video,false);
+        if(vlcSubtitleSurface==null||vlcSubtitleSurface.getParent()==null)vlcSubtitleSurface=findVlcSurface(video,true);
+        if(vlcImageSurface==null||vlcSubtitleSurface==null)return;
+        if(!(vlcSubtitleSurface.getParent() instanceof FrameLayout))return;
+        FrameLayout frame=(FrameLayout)vlcSubtitleSurface.getParent();
+        ViewGroup.LayoutParams image=vlcImageSurface.getLayoutParams();
+        ViewGroup.LayoutParams sub=vlcSubtitleSurface.getLayoutParams();
+        if(image==null||!(sub instanceof FrameLayout.LayoutParams))return;
+        int w=image.width>0?image.width:vlcImageSurface.getWidth();
+        int h=image.height>0?image.height:vlcImageSurface.getHeight();
+        // Preserve the subtitle plane's aspect ratio, centered in the visible window.
+        // The video surface keeps its original fit/cover/zoom dimensions.
+        int safeW=Math.min(frame.getWidth(),root.getWidth()-2*(subtitleInsetX+dp(12)));
+        int safeH=Math.min(frame.getHeight(),root.getHeight()-2*(subtitleInsetY+dp(12)));
+        if(w<=0||h<=0||safeW<=0||safeH<=0)return;
+        SubtitleSafeArea.fit(w,h,safeW,safeH,subtitleViewportSize);
+        FrameLayout.LayoutParams old=(FrameLayout.LayoutParams)sub;
+        if(old.width==subtitleViewportSize[0]&&old.height==subtitleViewportSize[1]&&old.gravity==Gravity.CENTER
+                &&old.leftMargin==0&&old.rightMargin==0&&old.topMargin==0&&old.bottomMargin==0)return;
+        // Copy rather than mutate: VLC may share LayoutParams between video and subtitles.
+        FrameLayout.LayoutParams safe=new FrameLayout.LayoutParams(subtitleViewportSize[0],subtitleViewportSize[1],Gravity.CENTER);
+        vlcSubtitleSurface.setLayoutParams(safe);
+    }
+    // Extra optical-style zoom is opt-in; controls and subtitle bounds remain independent.
     private void updateVideoZoom(){
         boolean zoom=playerVisible&&!isTvDevice()&&"zoom".equals(pictureMode);
         int width=root.getWidth(),height=root.getHeight();
@@ -1370,7 +1424,9 @@ public final class MainActivity extends Activity {
                 public void error(){if(valid())handlePlaybackFailure();}
                 public void tracks(){if(valid())refreshTrackMetadata();}
             });
-            smartVod.view.setOnClickListener(v->showControls());root.addView(smartVod.view,new FrameLayout.LayoutParams(-1,-1));controls.bringToFront();playbackFeedback.bringToFront();
+            smartVod.view.setOnClickListener(v->showControls());root.addView(smartVod.view,new FrameLayout.LayoutParams(-1,-1));
+            if(!isTvDevice())smartVod.attachSubtitleOverlay(root,subtitleInsetX,subtitleInsetY);
+            controls.bringToFront();playbackFeedback.bringToFront();
             updateAspect();showLoadingFeedback();schedulePlaybackDeadline(LivePlaybackPolicy.startupTimeout(false,profile,true,activeMediaUrl));
             smartVod.start(activeMediaUrl,resume,audioLanguage,subtitleLanguage);return true;
         }catch(RuntimeException failure){releaseSmartVod();return false;}
@@ -1417,6 +1473,7 @@ public final class MainActivity extends Activity {
             player.stop();
             if(attached){player.detachViews();attached=false;}
         }
+        vlcImageSurface=null;vlcSubtitleSurface=null;
         if(controls!=null)controls.setVisibility(View.GONE);
         seriesCurrentLabel="";seriesPreviousLabel="";seriesNextLabel="";
         playbackContentTitle="";playbackContentMode="";
@@ -1865,6 +1922,9 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         activityDestroyed=true;
+        if(root!=null&&subtitleLayoutListener!=null&&root.getViewTreeObserver().isAlive())
+            root.getViewTreeObserver().removeOnPreDrawListener(subtitleLayoutListener);
+        subtitleLayoutListener=null;vlcImageSurface=null;vlcSubtitleSurface=null;
         handler.removeCallbacks(releaseBackgroundEngine);
         handler.removeCallbacks(deferredWarmup);
         queuedMediaUrl=null;

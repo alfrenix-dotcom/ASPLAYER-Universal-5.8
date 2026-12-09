@@ -1,0 +1,2 @@
+# Subtitle-safe release candidate
+Mobile 6.0.18 / 6021. Keep 6.0.17 zoom, HTTP, VLC and R8. Clamp independent VLC subtitle surface to safe viewport; move Media3 subtitle view outside resized player. Does not extract subtitles burned into video or guarantee all native rendering paths. Validate on device: VLC hardware/software, all three sizes, portrait/landscape, long/two-line text, bitmap subtitles, Media3 fallback, switch tracks and close/reopen. No production release performed.
