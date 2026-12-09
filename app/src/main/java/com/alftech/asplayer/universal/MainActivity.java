@@ -219,9 +219,24 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(deferredWarmup);
         if (!activityDestroyed && foreground && localUiReady && !keyboardOpen
                 && !playerVisible && player == null && !engineStarting && !lowMemoryPressure)
-            handler.postDelayed(deferredWarmup, 1200);
+            handler.postDelayed(deferredWarmup, warmupDelayMs());
     }
 
+    // Earlier prewarm on devices with enough heap; leave constrained devices unchanged.
+    private long warmupDelayMs() {
+        android.app.ActivityManager am=(android.app.ActivityManager)getSystemService(ACTIVITY_SERVICE);
+        return am!=null && !am.isLowRamDevice() && am.getMemoryClass()>=256 ? 650L : 1200L;
+    }
+    private final Runnable releaseBackgroundEngine=()->{if(!foreground)releaseIdleVlc();};
+    private void releaseIdleVlc() {
+        if(activityDestroyed || playerVisible || queuedMediaUrl!=null || engineStarting || attached || smartVod!=null) return;
+        MediaPlayer oldPlayer=player;
+        LibVLC oldVlc=vlc;
+        player=null; vlc=null; firstPlayback=true;
+        if(oldPlayer!=null)try {oldPlayer.release();} catch(RuntimeException | LinkageError ignored){}
+        if(oldVlc!=null)try {oldVlc.release();} catch(RuntimeException | LinkageError ignored){}
+        if(oldPlayer!=null || oldVlc!=null)android.util.Log.i("ASPLAYER-Startup","idle-vlc-released");
+    }
     private void beginPlayerWarmup(boolean requested) {
         if (activityDestroyed || engineStarting || player != null || isFinishing()) return;
         engineStarting = true;
@@ -249,13 +264,14 @@ public final class MainActivity extends Activity {
 
     private void finishPlayerWarmup(LibVLC prepared, long started) {
         engineStarting = false;
-        if (activityDestroyed || isFinishing()) {
+        if (activityDestroyed || isFinishing() || (lowMemoryPressure && queuedMediaUrl==null && !playerVisible)) {
             if (prepared != null) prepared.release();
             return;
         }
         if (prepared != null) {
             MediaPlayer ready = null;
             try {
+                android.util.Log.i("ASPLAYER-Startup", "vlc-player-init-start");
                 ready = new MediaPlayer(prepared);
                 installPlayerEvents(ready);
                 vlc = prepared;
@@ -568,6 +584,7 @@ public final class MainActivity extends Activity {
                 && level<=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL){
             lowMemoryPressure=true;
             handler.removeCallbacks(deferredWarmup);
+            releaseIdleVlc();
             android.util.Log.i("ASPLAYER-Startup", "memory-pressure level="+level);
             publishPerformanceTier();
         }
@@ -1459,7 +1476,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void requestExit() {
             runOnUiThread(MainActivity.this::showExitConfirmation);
         }
-        @JavascriptInterface public String getAppVersion() { return "6.0.14"; }
+        @JavascriptInterface public String getAppVersion() { return "6.0.15"; }
         @JavascriptInterface public void setNoticeSettings(boolean enabled,String language){
             runOnUiThread(()->{
                 AnnouncementJobService.configure(MainActivity.this,enabled,language);
@@ -1590,6 +1607,7 @@ public final class MainActivity extends Activity {
             requests.execute(() -> {
                 String response = "{}";
                 HttpURLConnection connection = null;
+                int responseStatus=0;
                 try {
                     Uri uri = Uri.parse(raw);
                     boolean provider = allowedProviderUrl(raw, false);
@@ -1597,6 +1615,7 @@ public final class MainActivity extends Activity {
                     if (!provider && !secureBackend) throw new SecurityException("Request not allowed");
                     if (body != null && (!secureBackend || uri.getUserInfo()!=null || uri.getQuery()!=null || uri.getFragment()!=null || !uri.getPath().matches(".*/api/(synopsis|assistant)") || body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>24000)) throw new SecurityException("AI request not allowed");
                     connection = (HttpURLConnection) new URL(raw).openConnection();
+                    if(provider) NetworkPrivacy.disableCredentialCaching(connection);
                     connection.setConnectTimeout(9000);
                     connection.setReadTimeout(28000);
                     connection.setRequestProperty("Accept", "application/json");
@@ -1610,7 +1629,7 @@ public final class MainActivity extends Activity {
                         connection.setFixedLengthStreamingMode(payload.length);
                         try (java.io.OutputStream out=connection.getOutputStream()) { out.write(payload); }
                     }
-                    int status = connection.getResponseCode();
+                    int status = responseStatus = connection.getResponseCode();
                     if (status < 200 || status >= 300) throw new Exception("Server HTTP " + status);
                     InputStream rawStream = connection.getInputStream();
                     InputStream decoded = "gzip".equalsIgnoreCase(connection.getContentEncoding())
@@ -1626,7 +1645,7 @@ public final class MainActivity extends Activity {
                         response = output.toString("UTF-8");
                     }
                 } catch (Exception error) {
-                    try { response = new JSONObject().put("error", error.getMessage() == null ? "Connection error" : error.getMessage()).toString(); }
+                    try { response = new JSONObject().put("error", NetworkPrivacy.safeError(error,responseStatus)).toString(); }
                     catch (Exception ignored) { response = "{\"error\":\"Connection error\"}"; }
                 } finally { if (connection != null) connection.disconnect(); }
                 evaluate("window.ASPLAYER_REPLY(" + JSONObject.quote(id) + "," + JSONObject.quote(response) + ");");
@@ -1706,6 +1725,8 @@ public final class MainActivity extends Activity {
         cancelPlaybackDeadline();
         cancelVideoWatchdog();
         handler.removeCallbacks(showRebuffer);
+        handler.removeCallbacks(releaseBackgroundEngine);
+        handler.postDelayed(releaseBackgroundEngine,45000L);
         super.onStop();
     }
     private void publishUpdateState(){
@@ -1720,6 +1741,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();foreground=true;
+        handler.removeCallbacks(releaseBackgroundEngine);
         if(lowMemoryPressure){
             android.app.ActivityManager manager=(android.app.ActivityManager)getSystemService(ACTIVITY_SERVICE);
             if(manager!=null){
@@ -1762,6 +1784,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         activityDestroyed=true;
+        handler.removeCallbacks(releaseBackgroundEngine);
         handler.removeCallbacks(deferredWarmup);
         queuedMediaUrl=null;
         if(exitDialog!=null){exitDialog.dismiss();exitDialog=null;}
