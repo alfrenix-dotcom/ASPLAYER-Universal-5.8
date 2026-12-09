@@ -6,8 +6,8 @@ android {
         applicationId 'com.alftech.asplayer.universal.vlc.final.v592'
         minSdk 21
         targetSdk 36
-        versionCode 6019
-        versionName '6.0.16'
+        versionCode 6020
+        versionName '6.0.17'
     }
     buildTypes {
         release {

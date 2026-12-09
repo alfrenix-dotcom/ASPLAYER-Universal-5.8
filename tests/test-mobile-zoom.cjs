@@ -1,0 +1,11 @@
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const s=fs.readFileSync('app/src/main/java/com/alftech/asplayer/universal/MainActivity.java','utf8');
+assert.match(s,/playerVisible&&!isTvDevice\(\)&&"zoom".equals\(pictureMode\)/);
+assert.match(s,/Math.round\(width\*1\.30f\)/);
+assert.match(s,/Math.round\(height\*1\.30f\)/);
+assert.match(s,/sizeVideoViewport\(video,w,h\)/);
+assert.match(s,/sizeVideoViewport\(smartVod.view,w,h\)/);
+assert.match(s,/smartVod.aspect\("zoom".equals\(pictureMode\)\?"cover":pictureMode\)/);
+assert.match(s,/lp.gravity=Gravity.CENTER/);
+assert.match(s,/playerVisible=false;\s*updateVideoZoom\(\)/);
+console.log('PASS: mobile zoom source checks; verify actual rendering and subtitle clipping on device');

@@ -400,7 +400,12 @@ public final class MainActivity extends Activity {
         video = new VLCVideoLayout(this);
         // Do not allocate or attach an idle video surface before playback.
         video.setVisibility(View.GONE);
-        root.addView(video,0,new FrameLayout.LayoutParams(-1,-1));
+        root.addView(video,0,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+        // Recompute only when the viewport dimensions change (rotation / multi-window).
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            if(playerVisible && !isTvDevice() && (r-l!=or-ol || b-t!=ob-ot))
+                updateVideoZoom();
+        });
         video.setOnClickListener(v -> showControls());
         setVideoNavigationEnabled(false);
         createControls();
@@ -1049,8 +1054,8 @@ public final class MainActivity extends Activity {
     private void updatePlayerLabels(){
         if(playPause!=null)playPause.setText(player!=null&&mediaPlaying()?localized("Pausar","Pause"):localized("Reproducir","Play"));
         if(subtitlesButton!=null)subtitlesButton.setText(localized("Subtítulos","Subtitles"));
-        if(aspectButton!=null)aspectButton.setText("contain".equals(pictureMode)?localized("Ampliar","Fill screen"):localized("Ajustar","Fit screen"));
-        if(liveAspectButton!=null)liveAspectButton.setText("contain".equals(pictureMode)?localized("Ampliar pantalla","Fill screen"):localized("Ajustar pantalla","Fit screen"));
+        if(aspectButton!=null)aspectButton.setText(nextAspectLabel(false));
+        if(liveAspectButton!=null)liveAspectButton.setText(nextAspectLabel(true));
         if(repairVideoButton!=null)repairVideoButton.setText(localized("Recuperar imagen","Recover video"));
         if(compactRepairButton!=null){
             compactRepairButton.setContentDescription(localized("Recuperar imagen","Recover video"));
@@ -1186,9 +1191,33 @@ public final class MainActivity extends Activity {
         }
         return 4000;
     }
+    // Extra optical-style zoom is opt-in; size only the video surface, not the controls.
+    private void updateVideoZoom(){
+        boolean zoom=playerVisible&&!isTvDevice()&&"zoom".equals(pictureMode);
+        int width=root.getWidth(),height=root.getHeight();
+        int w=zoom&&width>0?Math.round(width*1.30f):-1;
+        int h=zoom&&height>0?Math.round(height*1.30f):-1;
+        sizeVideoViewport(video,w,h);
+        if(smartVod!=null)sizeVideoViewport(smartVod.view,w,h);
+    }
+    private void sizeVideoViewport(View target,int width,int height){
+        if(target==null)return;
+        FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)target.getLayoutParams();
+        if(lp==null)return;
+        if(lp.width!=width||lp.height!=height||lp.gravity!=Gravity.CENTER){
+            lp.width=width;lp.height=height;lp.gravity=Gravity.CENTER;
+            target.setLayoutParams(lp);
+        }
+    }
+    private String nextAspectLabel(boolean live){
+        if("contain".equals(pictureMode))return live?localized("Ampliar pantalla","Fill screen"):localized("Ampliar","Fill screen");
+        if(!isTvDevice()&&"cover".equals(pictureMode))return localized("Zoom +30%","Zoom +30%");
+        return live?localized("Ajustar pantalla","Fit screen"):localized("Ajustar","Fit screen");
+    }
     private void updateAspect() {
+        updateVideoZoom();
         if(player==null)return;
-        if(smartVod!=null){smartVod.aspect(pictureMode);return;}
+        if(smartVod!=null){smartVod.aspect("zoom".equals(pictureMode)?"cover":pictureMode);return;}
         // The supported LibVLC ScaleType names vary; use reflection for graceful fallback.
         String requested = "contain".equals(pictureMode)?"SURFACE_BEST_FIT"
                 : "fill".equals(pictureMode)?"SURFACE_FILL":"SURFACE_FIT_SCREEN";
@@ -1200,7 +1229,10 @@ public final class MainActivity extends Activity {
             player.getClass().getMethod("setVideoScale",type).invoke(player,enumValue);
         } catch(Exception ignored) { /* default fit if this LibVLC release differs */ }
     }
-    private void toggleAspect() { pictureMode="contain".equals(pictureMode)?"cover":"contain"; updateAspect();updatePlayerLabels(); }
+    private void toggleAspect() {
+        pictureMode="contain".equals(pictureMode)?"cover":(!isTvDevice()&&"cover".equals(pictureMode)?"zoom":"contain");
+        updateAspect();updatePlayerLabels();
+    }
     private void startMedia(String url,String newProfile,String aspect,String audio,String subs,long resumeMs) {
         startMedia(url,newProfile,aspect,audio,subs,resumeMs,true);
     }
@@ -1364,6 +1396,7 @@ public final class MainActivity extends Activity {
         if(!playerVisible)return;
         sendPosition(false);
         playerVisible=false;
+        updateVideoZoom();
         if(trackDialog!=null)trackDialog.dismiss();
         trackDialogOpen=false;pendingResumeMs=0;
         cancelVideoWatchdog();
